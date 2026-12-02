@@ -66,6 +66,13 @@ static void __not_in_flash_func(split_power_lost)(void);
 #include "ppu_lookup.pio.h"
 #endif
 #include "hardware/dma.h"
+#if FC_REMOTE_DMA && FC_PLAYER_APU_STREAM && !FC_PLAYER_FULL_TILES && !FC_PLAYER_A9_REMAP && !FC_PLAYER_A10_GPIO43
+#define FC_CHR_SPLIT_RESPONSE 1
+#include "chr_dma_address.pio.h"
+#include "full_tiles_output.pio.h"
+#else
+#define FC_CHR_SPLIT_RESPONSE 0
+#endif
 #include "hardware/structs/busctrl.h"
 #include "hardware/irq.h"
 #if FC_PLAYER_FULL_TILES
@@ -198,9 +205,17 @@ static void diag_dma_chr_init(const uint8_t *source) {
     channel_config_set_transfer_data_size(&ac,DMA_SIZE_32);
     channel_config_set_read_increment(&ac,false);
     channel_config_set_write_increment(&ac,false);
+#if FC_CHR_SPLIT_RESPONSE
+    channel_config_set_dreq(&ac,pio_get_dreq(pio2,1,false));
+    dma_channel_configure(address,&ac,&dma_hw->ch[data].al3_read_addr_trig,
+        &pio2->rxf[1],dma_encode_endless_transfer_count(),true);
+    chr_dma_address_init(pio2,1,pio_add_program(pio2,&chr_dma_address_program),(uint32_t)diag_chr_lookup);
+    pio_sm_set_enabled(pio2,1,true);
+#else
     channel_config_set_dreq(&ac,pio_get_dreq(pio1,0,false));
     dma_channel_configure(address,&ac,&dma_hw->ch[data].al3_read_addr_trig,
         &pio1->rxf[0],dma_encode_endless_transfer_count(),true);
+#endif
 }
 #endif
 #endif
@@ -1329,7 +1344,11 @@ void cart_boot_enable(void) {
 static void rd_default_meta(rd_meta_t *m) {
     static const uint8_t pal[32] = {0x0F, 0x00, 0x10, 0x30, 0x0F, 0x00, 0x10, 0x30, 0x0F, 0x00, 0x10, 0x30, 0x0F, 0x00, 0x10, 0x30,
                                     0x0F, 0x30, 0x0F, 0x0F, 0x0F, 0x30, 0x0F, 0x0F, 0x0F, 0x30, 0x0F, 0x0F, 0x0F, 0x30, 0x0F, 0x0F};
-    memcpy(m->pal, pal, 32);                                  // 背景 = 黒・濃い灰・薄い灰・白、カーソル = 白 + 黒のふち
+    memcpy(m->pal, pal, 32);
+#if FC_PLAYER_START_BUTTON && FC_PLAYER_APU_STREAM
+    // Waiting glyphs use only colours 0/3. Duplicate the black/white pair.
+    for(unsigned i=0;i<16;i++)m->pal[i]=(i&1)?0x30:0x0f;
+#endif                                  // 背景 = 黒・濃い灰・薄い灰・白、カーソル = 白 + 黒のふち
     memset(m->attr, 0, sizeof m->attr);
     memset(m->oam, 0xF0, sizeof m->oam);                      // スプライトは全部画面の外
 }
@@ -1409,6 +1428,10 @@ static const char *remote_load(cart_info_t *info) {
     set_mirror(MIR_V);                                        // どれでもよい(ネームテーブルは 2 画面とも同じ並び)
 #if FC_REMOTE_DMA && !FC_PLAYER_FULL_TILES
     memcpy(rd_fb_back,rd_fb_front,RD_FB_SIZE);
+#if FC_REMOTE_FULL
+    // CHR-ROM must return black for unused glyph slots, not leave AD floating.
+    for(unsigned i=0;i<4096;i++)rd_full_stage[i]=0xff00u;
+#endif
     cart_remote_commit(rd_meta_front->pal,rd_meta_front->attr,0,0,false);
 #endif
     return NULL;
@@ -1515,6 +1538,10 @@ void cart_remote_commit(const uint8_t pal[32], const uint8_t attr[64], int cx, i
 #endif
     rd_meta_t *m = rd_meta_back;
     memcpy(m->pal, pal, 32);
+#if FC_PLAYER_START_BUTTON && FC_PLAYER_APU_STREAM
+    // Waiting glyphs use only colours 0/3. Duplicate the black/white pair.
+    for(unsigned i=0;i<16;i++)m->pal[i]=(i&1)?0x30:0x0f;
+#endif
     memcpy(m->attr, attr, 64);
 #if FC_REMOTE_DMA && !FC_REMOTE_FULL
     memset(m->attr,0,64);
@@ -1774,7 +1801,7 @@ void cart_start(void) {
     mir = -1;
     set_mirror(m);                                           // reset_map で決めたミラーリングを PIO に反映
 #endif
-#if (FC_DIAG_SPLIT || FC_DIAG_LIVE || FC_DIAG_DIRECT_CHR) && !FC_PLAYER_FULL_TILES
+#if (FC_DIAG_SPLIT || FC_DIAG_LIVE || FC_DIAG_DIRECT_CHR) && !FC_PLAYER_FULL_TILES && !FC_CHR_SPLIT_RESPONSE
     if(!is_mmc3)rd_width_program_init(pio2,1,pio_add_program(pio2,&rd_width_program));
 #endif
 #if !FC_DIAG_MMC3_NO_IRQ
@@ -1789,13 +1816,21 @@ void cart_start(void) {
 #if FC_PLAYER_FULL_TILES
     full_tiles_init();
 #else
+#if FC_CHR_SPLIT_RESPONSE
+    full_tiles_output_init(pio1,0,pio_add_program(pio1,&full_tiles_output_program));
+#else
     ppu_lookup_program_init(pio1,0,pio_add_program(pio1,&ppu_lookup_program),(uint32_t)diag_chr_lookup);
+#endif
     diag_dma_chr_init(NULL);
 #endif
 #endif
 #elif FC_DIAG_DIRECT_CHR
 #if FC_DIAG_DMA_CHR
+#if FC_CHR_SPLIT_RESPONSE
+    full_tiles_output_init(pio1,0,pio_add_program(pio1,&full_tiles_output_program));
+#else
     ppu_lookup_program_init(pio1,0,pio_add_program(pio1,&ppu_lookup_program),(uint32_t)diag_chr_lookup);
+#endif
     diag_dma_chr_init(chr);
 #else
     ppu_constant_program_init(pio1,0,pio_add_program(pio1,&ppu_constant_program));

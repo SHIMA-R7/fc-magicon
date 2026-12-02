@@ -56,9 +56,20 @@ if(FC_PLAYER_APU_STREAM)
     set(FC_PLAYER_FAST_CONTROL ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(apu_driver ${CMAKE_CURRENT_BINARY_DIR}/apu_video_driver.h)
+    set(apu_extra_args)
+    if(DEFINED FC_PLAYER_APU_DAC_ATTACK)
+        list(APPEND apu_extra_args --dac-attack ${FC_PLAYER_APU_DAC_ATTACK})
+    endif()
+    if(FC_PLAYER_APU_DMC_SAMPLE)
+        if(NOT EXISTS "${FC_PLAYER_APU_DMC_SAMPLE}")
+            message(FATAL_ERROR "APU_DMC_SAMPLE must name an external DPCM sample")
+        endif()
+        list(APPEND apu_extra_args --dmc-sample ${FC_PLAYER_APU_DMC_SAMPLE})
+        target_compile_definitions(magicon_standalone_video PRIVATE FC_PLAYER_APU_DMC=1)
+    endif()
     add_custom_command(OUTPUT ${apu_driver}
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/gen_video_driver.py ${apu_driver} --apu-stream
-        DEPENDS gen_video_driver.py "${CMAKE_CURRENT_LIST_DIR}/../tools/asm6502.py"
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/gen_video_driver.py ${apu_driver} --apu-stream ${apu_extra_args}
+        DEPENDS gen_video_driver.py "${CMAKE_CURRENT_LIST_DIR}/../tools/asm6502.py" ${FC_PLAYER_APU_DMC_SAMPLE}
         VERBATIM)
     target_sources(magicon_standalone_video PRIVATE ${apu_driver})
     target_include_directories(magicon_standalone_video PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -178,3 +189,8 @@ if(FC_REMOTE_WIFI)
     target_link_libraries(magicon_standalone_video tinyusb_host hardware_flash)
 endif()
 pico_add_extra_outputs(magicon_standalone_video)
+
+if(NOT FC_PLAYER_FULL_TILES)
+ pico_generate_pio_header(magicon_standalone_video ${CMAKE_CURRENT_LIST_DIR}/baseline/chr_dma_address.pio)
+ pico_generate_pio_header(magicon_standalone_video ${CMAKE_CURRENT_LIST_DIR}/baseline/full_tiles_output.pio)
+endif()

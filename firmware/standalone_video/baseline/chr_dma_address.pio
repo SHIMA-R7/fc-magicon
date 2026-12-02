@@ -1,0 +1,27 @@
+; Input-only PIO2 SM1. PIO1 independently validates A13 and /RD before driving.
+.program chr_dma_address
+    pull block
+    mov x, osr
+.wrap_target
+    wait 1 pin 14
+    mov isr, pins
+sample:
+    mov y, isr
+    mov isr, pins
+    jmp pin sample
+    mov isr, x
+    in y, 13
+    in null, 2
+    push block
+    wait 1 pin 14
+.wrap
+% c-sdk {
+static inline void chr_dma_address_init(PIO pio,uint sm,uint off,uint32_t table) {
+    pio_sm_config c=chr_dma_address_program_get_default_config(off);
+    sm_config_set_in_pins(&c,26);
+    sm_config_set_jmp_pin(&c,40);
+    sm_config_set_in_shift(&c,false,false,32);
+    pio_sm_init(pio,sm,off,&c);
+    pio_sm_put(pio,sm,table>>15);
+}
+%}

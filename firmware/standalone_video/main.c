@@ -92,6 +92,16 @@ static void stop_with_code(unsigned code) {
     }
 }
 static bool wait_for_vblank(void) {
+#if FC_PLAYER_BOOT_LOG
+    static uint64_t next_bus_report;
+    if(time_us_64()>=next_bus_report) {
+        printf("BUSMON cpu=%lu ppu=%lu wr=%lu vblank=%u pad1=%02X pad2=%02X pc=%u/%u sense=%u\n",
+            (unsigned long)stat_cpu,(unsigned long)stat_ppu,(unsigned long)stat_wr,
+            cart_video_vblank(),cart_video_diag_byte(0),cart_video_diag_byte(1),
+            pio_sm_get_pc(pio0,0),pio_sm_get_pc(pio1,0),gpio_get(46));
+        next_bus_report=time_us_64()+500000;
+    }
+#endif
     uint8_t before=cart_video_vblank();
     uint64_t start=time_us_64();
     while(cart_video_vblank()==before) {
@@ -272,6 +282,9 @@ int main(void) {
     // Start the built-in driver before expensive media validation; no USB waits.
     if(!wait_for_vblank())stop_with_code(1);
     boot_log("VBLANK");
+#if FC_PLAYER_BOOT_LOG && FC_PLAYER_COLD_BOOT
+    cart_boot_log();
+#endif
 #if FC_PLAYER_FULL_TILES && !FC_FULL_TILES_MOVIE
     stdio_init_all();
     for(;;) {
@@ -378,7 +391,13 @@ int main(void) {
     const uint64_t apu_started=time_us_64();
     uint32_t apu_frame=UINT32_MAX;
     bool apu_silenced=false;
-    const uint8_t silence[14]={0xb0,0,0xf8,0xb0,0,0xf8,0x80,0,0xf8,0x30,4,0xf8,0xff,0x0f};
+    const uint8_t silence[14]={0xb0,0,0xf8,0xb0,0,0xf8,0x80,0,0xf8,0x30,4,0xf8,0xff,
+#if FC_PLAYER_APU_DMC
+        0x4f
+#else
+        0x0f
+#endif
+    };
 #elif FC_PLAYER_NATIVE_PCM
     if(!native_pcm_start(media+info.audio,info.samples,info.rate,info.adpcm))stop_with_code(4);
 #else

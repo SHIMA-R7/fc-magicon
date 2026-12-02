@@ -11,6 +11,12 @@ frame_readback='--frame-readback' in sys.argv or palette_readback
 readback='--readback' in sys.argv or chr_readback or frame_readback or capability
 desktop_keyboard='--desktop-keyboard' in sys.argv
 apu_stream='--apu-stream' in sys.argv
+dac_attack=int(sys.argv[sys.argv.index('--dac-attack')+1]) if '--dac-attack' in sys.argv else None
+dmc_sample=Path(sys.argv[sys.argv.index('--dmc-sample')+1]).read_bytes() if '--dmc-sample' in sys.argv else None
+if dmc_sample is not None and (not apu_stream or dac_attack is not None or not 1<=len(dmc_sample)<=4081 or len(dmc_sample)%16!=1):
+    raise ValueError('DMC sample requires APU streaming, no DAC attack, and 1+16*n bytes (<=4081)')
+if dac_attack is not None and (not apu_stream or not 0<=dac_attack<=31):
+    raise ValueError('DAC attack requires APU streaming and a step in 0..31')
 a=Asm(0xC000)
 a.label('reset');a.sei();a.cld();a.ldx_imm(255);a.txs()
 a.lda_imm(0);a.sta(0x2000);a.sta(0x2001);a.sta(0x4010)
@@ -19,6 +25,10 @@ if apu_stream:
     for reg in range(0x4000,0x4014):a.sta(reg)
     a.lda_imm(8);a.sta(0x4001);a.sta(0x4005)
     a.lda_imm(0x0f);a.sta(0x4015)
+    if dac_attack is not None:a.lda_imm(64);a.sta(0x4011)
+    if dmc_sample is not None:
+        for reg,value in ((0x4010,15),(0x4011,0),(0x4012,0xc0),(0x4013,(len(dmc_sample)-1)//16)):
+            a.lda_imm(value);a.sta(reg)
     a.lda_imm(0)  # the following video-state initialization requires A=0
 for zp in (3,4,5,6,7,8,9,10):a.sta_zp(zp)
 if readback:a.sta(0x5F20)
@@ -146,17 +156,34 @@ if desktop_keyboard:
 a.inc_abs(0x5F0F);a.pla();a.tay();a.pla();a.tax();a.pla();a.rti()
 
 if apu_stream:
-    a.label('apu_tick');a.lda_abs(0x5c0e);a.and_imm(1);a.bne('apu_ready');a.rts()
+    a.label('apu_tick')
+    # Always restore on the next NMI, even when no fresh score is available.
+    if dac_attack is not None:a.lda_imm(64);a.sta(0x4011)
+    a.lda_abs(0x5c0e);a.and_imm(1);a.bne('apu_ready');a.rts()
     a.label('apu_ready');a.lda_abs(0x5c0c);a.sta_zp(0x18);a.lda_abs(0x5c0d);a.sta_zp(0x19)
     registers=(0x4000,0x4002,0x4003,0x4004,0x4006,0x4007,0x4008,0x400a,0x400b,0x400c,0x400e,0x400f)
     for i,reg in enumerate(registers):
         a.lda_zp(0x18 if i<8 else 0x19);a.and_imm(1<<(i%8));a.beq(f'apu_skip_{i}')
         a.lda_abs(0x5c00+i);a.sta(reg);a.label(f'apu_skip_{i}')
+    if dac_attack:
+        a.lda_zp(0x19);a.and_imm(0x10);a.beq('apu_no_attack')
+        a.lda_imm(64+dac_attack);a.sta(0x4011);a.label('apu_no_attack')
+    if dmc_sample is not None:
+        # bit14 stops the reader; bit13 starts the one-shot native DPCM drum.
+        a.lda_zp(0x19);a.and_imm(0x40);a.beq('apu_no_dmc_stop')
+        a.lda_imm(15);a.sta(0x4015);a.label('apu_no_dmc_stop')
+        a.lda_zp(0x19);a.and_imm(0x20);a.beq('apu_no_dmc_start')
+        a.lda_imm(15);a.sta(0x4015);a.lda_imm(0);a.sta(0x4011)
+        a.lda_imm(31);a.sta(0x4015);a.label('apu_no_dmc_start')
     a.lda_imm(1);a.sta(0x5f14);a.rts()
 
 if desktop_keyboard:
     a.label('kbwait');a.ldx_imm(177);a.label('kbwait_loop');a.dex();a.bne('kbwait_loop');a.rts()
 a.label('irq');a.rti()
+if dmc_sample is not None:
+    end=0xc000+sum(a._size(item) for item in a.items)
+    if end>0xf000:raise ValueError('Driver overlaps DMC sample slot')
+    a.bytes_(bytes(0xf000-end));a.bytes_(dmc_sample)
 prg,listing=a.build(16384,{'nmi':'nmi','reset':'reset','irq':'irq'})
 def arr(name,data):
     return f'static const uint8_t {name}[{len(data)}]={{\n'+''.join(' '+','.join(f'0x{v:02x}' for v in data[i:i+16])+',\n' for i in range(0,len(data),16))+'};\n'
